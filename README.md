@@ -2,7 +2,7 @@
 
 App desktop để vá `config` vào firmware ESP32, compile bằng `arduino-cli`, rồi nạp qua USB hoặc OTA. Có bản Linux (AppImage) và Windows (file exe trong zip).
 
-Lần mở đầu, app tự tải `arduino-cli` 1.5.1 vào thư mục dữ liệu, rồi cài ESP32 core và thư viện của sketch. Không kèm sẵn trong file cài. Không tự cài driver USB. Không tự thêm user vào nhóm `uucp`.
+Lần mở đầu, app tự tải `arduino-cli` 1.5.1 vào thư mục dữ liệu, rồi cài ESP32 core và thư viện của sketch. Không kèm sẵn trong file cài. Nếu thiếu quyền cổng hoặc thư mục dữ liệu, app hiện hộp thoại mật khẩu. Không tự cài driver USB.
 
 Cấu hình WiFi và MQTT nằm trong thư mục dữ liệu của app, không commit vào repo. Sketch đã vá cũng nằm ở đó và có mật khẩu.
 
@@ -14,4 +14,4 @@ CI chỉ chạy khi đẩy tag `v*` hoặc bấm tay. Tag thì gắn AppImage v�
 
 ## Linux
 
-Cổng thường là `/dev/ttyUSB0`. User phải nằm trong nhóm `uucp` thì mới mở được cổng. Thiếu quyền thì nạp thất bại vì quyền, không phải vì sketch.
+Cổng thường là `/dev/ttyUSB0`. Thiếu quyền thì app hiện hộp thoại mật khẩu, không bắt anh tự thêm nhóm.

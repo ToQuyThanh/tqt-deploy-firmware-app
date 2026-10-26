@@ -11,6 +11,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 mod setup;
+mod access;
 
 const TEMPLATE: &str = include_str!("../../firmware/sensor.ino");
 const FQBN: &str = "esp32:esp32:esp32";
@@ -286,6 +287,9 @@ fn libraries_ready(cli: &PathBuf) -> bool {
 }
 
 fn ensure_ready(app: &AppHandle) -> Result<(), String> {
+    let dir = app_dir(app)?;
+    let blocked = blocked_port();
+    access::ensure(app, &dir, blocked.as_deref())?;
     if let Err(err) = setup::ensure_cli(app) {
         if find_arduino_cli(app).is_none() {
             return Err(err);
@@ -369,14 +373,71 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+fn blocked_port() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        return list_ports().into_iter().find_map(|port| {
+            if access::needs_grant(&port.name) {
+                Some(port.name)
+            } else {
+                None
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn upload_port(app: &AppHandle, port: &str, bin: &str, sketch: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if access::needs_grant(port) {
+            emit_line(app, "Cổng bị từ chối. Đang xin quyền quản trị để nạp.");
+            let cli = find_arduino_cli(app).ok_or("Không thấy arduino-cli")?;
+            let log = access::elevated_cli(
+                &cli,
+                &[
+                    "upload",
+                    "-p",
+                    port,
+                    "--fqbn",
+                    FQBN,
+                    "--input-dir",
+                    bin,
+                    sketch,
+                ],
+            )?;
+            for line in log.lines() {
+                emit_line(app, line);
+            }
+            return Ok(());
+        }
+    }
+    arduino(
+        app,
+        &[
+            "upload",
+            "-p",
+            port,
+            "--fqbn",
+            FQBN,
+            "--input-dir",
+            bin,
+            sketch,
+        ],
+    )
+}
+
 fn platform_note() -> String {
     #[cfg(target_os = "linux")]
     {
-        "Mở app là tự tải arduino-cli, ESP32 core và thư viện. Cổng USB vẫn cần user trong nhóm uucp.".into()
+        "Mở app là tự tải công cụ. Thiếu quyền cổng hoặc file thì app hiện hộp thoại mật khẩu.".into()
     }
     #[cfg(target_os = "windows")]
     {
-        "Mở app là tự tải arduino-cli, ESP32 core và thư viện. Driver CP210x hoặc CH340 không tự cài.".into()
+        "Mở app là tự tải công cụ. Thiếu quyền file thì app hiện UAC. Cổng COM bị từ chối thì lúc nạp xin quyền quản trị. Không tự cài driver.".into()
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
@@ -440,24 +501,14 @@ async fn flash(app: AppHandle, state: tauri::State<'_, AppState>, port: String, 
     lock_job(&state)?;
     let _guard = BusyGuard(&state);
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let asked = if cfg!(windows) { None } else { Some(port.as_str()) };
+        access::ensure(&app, &app_dir(&app)?, asked)?;
         let sketch = compile_and_stage(&app, &config)?;
         let bin = app_dir(&app)?.join("build").join("bin");
         let bin_s = bin.to_string_lossy().into_owned();
         let sketch_s = sketch.to_string_lossy().into_owned();
         emit_line(&app, &format!("Nạp USB qua {port}"));
-        arduino(
-            &app,
-            &[
-                "upload",
-                "-p",
-                &port,
-                "--fqbn",
-                FQBN,
-                "--input-dir",
-                &bin_s,
-                &sketch_s,
-            ],
-        )?;
+        upload_port(&app, &port, &bin_s, &sketch_s)?;
         emit_line(&app, "Nạp USB xong. Chưa đọc serial, nên chưa biết board đã chạy.");
         Ok(())
     })
@@ -510,6 +561,7 @@ fn monitor_start(app: AppHandle, state: tauri::State<'_, AppState>, port: String
     }
     lock_job(&state)?;
     let _guard = BusyGuard(&state);
+    access::ensure(&app, &app_dir(&app)?, Some(&port))?;
     let stop = Arc::new(AtomicBool::new(false));
     *state.monitor_stop.lock().map_err(|_| "khóa monitor lỗi")? = Some(stop.clone());
     let port_name = port.clone();
