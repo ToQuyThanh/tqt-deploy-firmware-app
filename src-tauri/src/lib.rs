@@ -10,10 +10,20 @@ use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
+mod setup;
+
 const TEMPLATE: &str = include_str!("../../firmware/sensor.ino");
 const FQBN: &str = "esp32:esp32:esp32";
 const ESP32_PLATFORM: &str = "esp32:esp32";
 const ESP32_INDEX: &str = "https://espressif.github.io/arduino-esp32/package_esp32_index.json";
+const LIBRARIES: &[&str] = &[
+    "DHT sensor library",
+    "Adafruit Unified Sensor",
+    "PMS Library",
+    "PubSubClient",
+    "ArduinoJson",
+    "MH-Z19",
+];
 
 struct AppState {
     busy: Mutex<bool>,
@@ -59,6 +69,7 @@ struct PortInfo {
 struct Doctor {
     arduino_cli: Option<String>,
     esp32_core: bool,
+    libraries: bool,
     ports: Vec<PortInfo>,
     note: String,
 }
@@ -108,7 +119,10 @@ fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_arduino_cli() -> Option<PathBuf> {
+fn find_arduino_cli(app: &AppHandle) -> Option<PathBuf> {
+    if let Some(found) = setup::bundled_cli(app) {
+        return Some(found);
+    }
     if let Some(found) = which("arduino-cli") {
         return Some(found);
     }
@@ -249,13 +263,57 @@ fn pipe_lines<R: Read>(app: AppHandle, stream: Option<R>) {
 }
 
 fn arduino(app: &AppHandle, args: &[&str]) -> Result<(), String> {
-    let cli = find_arduino_cli().ok_or("Không thấy arduino-cli trên PATH")?;
+    let cli = find_arduino_cli(app).ok_or("Không thấy arduino-cli")?;
     let mut command = Command::new(cli);
     command.args(args);
     run_streaming(app, command)
 }
 
+fn core_ready(cli: &PathBuf) -> bool {
+    Command::new(cli)
+        .args(["core", "list"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).contains(ESP32_PLATFORM))
+        .unwrap_or(false)
+}
+
+fn libraries_ready(cli: &PathBuf) -> bool {
+    let Ok(out) = Command::new(cli).args(["lib", "list"]).output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    LIBRARIES.iter().all(|name| text.contains(name))
+}
+
+fn ensure_ready(app: &AppHandle) -> Result<(), String> {
+    if let Err(err) = setup::ensure_cli(app) {
+        if find_arduino_cli(app).is_none() {
+            return Err(err);
+        }
+        emit_line(app, &format!("Không tải được arduino-cli ({err}). Dùng bản có sẵn trên máy."));
+    }
+    let cli = find_arduino_cli(app).ok_or("Không thấy arduino-cli sau khi tải")?;
+    if !core_ready(&cli) {
+        emit_line(app, "Cài ESP32 core. Lần đầu có thể mất vài phút.");
+        arduino(app, &["core", "update-index", "--additional-urls", ESP32_INDEX])?;
+        arduino(app, &["core", "install", ESP32_PLATFORM, "--additional-urls", ESP32_INDEX])?;
+    } else {
+        emit_line(app, "ESP32 core đã có.");
+    }
+    if !libraries_ready(&cli) {
+        emit_line(app, "Cài thư viện của sketch.");
+        arduino(app, &["lib", "update-index"])?;
+        let mut args = vec!["lib", "install"];
+        args.extend(LIBRARIES);
+        arduino(app, &args)?;
+    } else {
+        emit_line(app, "Thư viện đã có.");
+    }
+    Ok(())
+}
+
 fn compile_and_stage(app: &AppHandle, cfg: &Config) -> Result<PathBuf, String> {
+    ensure_ready(app)?;
     if cfg.wifi.ssid.is_empty() {
         emit_line(app, "Cảnh báo: SSID trống. Board sẽ không vào được WiFi.");
     }
@@ -314,31 +372,27 @@ impl Drop for BusyGuard<'_> {
 fn platform_note() -> String {
     #[cfg(target_os = "linux")]
     {
-        "Linux: cổng là /dev/ttyUSB0 hoặc /dev/ttyACM0, nhóm uucp. App không tự cài ESP32 core.".into()
+        "Mở app là tự tải arduino-cli, ESP32 core và thư viện. Cổng USB vẫn cần user trong nhóm uucp.".into()
     }
     #[cfg(target_os = "windows")]
     {
-        "Windows: chọn COMx của CP210x hoặc CH340, không chọn Bluetooth. App không tự cài driver.".into()
+        "Mở app là tự tải arduino-cli, ESP32 core và thư viện. Driver CP210x hoặc CH340 không tự cài.".into()
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        "App gọi arduino-cli trên máy này. Không kèm ESP32 core.".into()
+        "Chỉ tự tải công cụ trên Linux và Windows.".into()
     }
 }
 
 #[tauri::command]
-fn doctor() -> Doctor {
-    let cli = find_arduino_cli();
-    let esp32_core = cli.as_ref().is_some_and(|path| {
-        Command::new(path)
-            .args(["core", "list"])
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).contains(ESP32_PLATFORM))
-            .unwrap_or(false)
-    });
+fn doctor(app: AppHandle) -> Doctor {
+    let cli = find_arduino_cli(&app);
+    let esp32_core = cli.as_ref().is_some_and(core_ready);
+    let libraries = cli.as_ref().is_some_and(libraries_ready);
     Doctor {
         arduino_cli: cli.map(|path| path.display().to_string()),
         esp32_core,
+        libraries,
         ports: list_ports(),
         note: platform_note(),
     }
@@ -369,15 +423,12 @@ fn save_config(app: AppHandle, config: Config) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn install_core(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn setup(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
     lock_job(&state)?;
     let _guard = BusyGuard(&state);
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        arduino(&app, &["core", "update-index", "--additional-urls", ESP32_INDEX])?;
-        arduino(&app, &["core", "install", ESP32_PLATFORM, "--additional-urls", ESP32_INDEX])
-    })
-    .await
-    .map_err(|err| err.to_string())?;
+    let result = tauri::async_runtime::spawn_blocking(move || ensure_ready(&app))
+        .await
+        .map_err(|err| err.to_string())?;
     result
 }
 
@@ -522,7 +573,7 @@ pub fn run() {
             doctor,
             load_config,
             save_config,
-            install_core,
+            setup,
             flash,
             ota,
             monitor_start,

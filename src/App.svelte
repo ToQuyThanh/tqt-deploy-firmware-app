@@ -7,6 +7,7 @@
   type Doctor = {
     arduino_cli: string | null;
     esp32_core: boolean;
+    libraries: boolean;
     ports: Port[];
     note: string;
   };
@@ -65,10 +66,12 @@
 
   onMount(() => {
     const unlisten = listen<string>("log", (event) => push(event.payload));
-    void refresh();
-    void invoke<Config>("load_config").then((saved) => {
-      config = saved;
-    });
+    void (async () => {
+      config = await invoke<Config>("load_config");
+      await refresh();
+      await run("setup", {});
+      await refresh();
+    })();
     return () => {
       void unlisten.then((stop) => stop());
     };
@@ -82,10 +85,9 @@
     <h2>Máy</h2>
     <p>arduino-cli: {doctor?.arduino_cli ?? "không thấy"}</p>
     <p>ESP32 core: {doctor?.esp32_core ? "có" : "chưa cài"}</p>
+    <p>Thư viện: {doctor?.libraries ? "có" : "chưa cài"}</p>
     <button type="button" class="ghost" disabled={busy} onclick={() => void refresh()}>Kiểm tra lại</button>
-    <button type="button" disabled={busy || !doctor || Boolean(doctor.arduino_cli) === false} onclick={() => void run("install_core", {})}>
-      Cài ESP32 core
-    </button>
+    <button type="button" disabled={busy} onclick={() => void run("setup", {})}>Cài lại công cụ</button>
     <h2>Cổng USB</h2>
     {#if doctor && doctor.ports.length === 0}
       <p class="note">Không thấy cổng. Cắm cáp dữ liệu rồi kiểm tra lại.</p>

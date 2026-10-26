@@ -10,4 +10,6 @@ Do not commit `config.json`. The patched sketch contains the WiFi password and l
 
 Flash goes through `arduino-cli upload`. Do not switch it back to a hand-written esptool offset map. Do not set `ARDUINO_DIRECTORIES_DATA` to a repo-local directory. Delete `build/bin` before compile so a stale image is not flashed.
 
+On open, the app downloads pinned arduino-cli 1.5.1 into the app data directory when none is present, then installs the ESP32 core and the sketch libraries. It checks the published SHA256 before extracting. It does not install a USB driver and does not add the user to `uucp`.
+
 A green compile is not a flash. Do not say the board ran unless serial output was read.

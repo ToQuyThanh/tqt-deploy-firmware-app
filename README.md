@@ -2,11 +2,7 @@
 
 App desktop để vá `config` vào firmware ESP32, compile bằng `arduino-cli`, rồi nạp qua USB hoặc OTA. Có bản Linux (AppImage) và Windows (file exe trong zip).
 
-App không kèm `arduino-cli` và không kèm ESP32 core. Máy nạp phải tự có hai thứ đó. Core cài bằng nút trong app, hoặc bằng:
-
-```text
-arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-```
+Lần mở đầu, app tự tải `arduino-cli` 1.5.1 vào thư mục dữ liệu, rồi cài ESP32 core và thư viện của sketch. Không kèm sẵn trong file cài. Không tự cài driver USB. Không tự thêm user vào nhóm `uucp`.
 
 Cấu hình WiFi và MQTT nằm trong thư mục dữ liệu của app, không commit vào repo. Sketch đã vá cũng nằm ở đó và có mật khẩu.
 
