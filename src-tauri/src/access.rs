@@ -228,19 +228,19 @@ pub fn elevated_cli(program: &Path, args: &[&str]) -> Result<String, String> {
     let runner = std::env::temp_dir().join("tqt-deploy-firmware-upload.ps1");
     let log = std::env::temp_dir().join("tqt-deploy-firmware-upload.log");
     let mut body = String::from("$ErrorActionPreference = 'Continue'\n");
-    body.push_str(&format!("$log = '{}'\n", ps_literal(&log)));
-    body.push_str(&format!("& '{}' ", ps_literal(program)));
+    body.push_str(&format!("$log = '{}'\n", ps_literal(&log.to_string_lossy())));
+    body.push_str(&format!("& '{}' ", ps_literal(&program.to_string_lossy())));
     for arg in args {
         if arg.contains(['\n', '\r']) {
             return Err("Tham số nạp không hợp lệ.".into());
         }
-        body.push_str(&format!("'{}' ", ps_literal(&arg)));
+        body.push_str(&format!("'{}' ", ps_literal(arg)));
     }
     body.push_str("*> $log\nexit $LASTEXITCODE\n");
     fs::write(&runner, body).map_err(|err| err.to_string())?;
     let command = format!(
         "$p = Start-Process -FilePath powershell -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{}'); if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode",
-        ps_literal(&runner)
+        ps_literal(&runner.to_string_lossy())
     );
     let output = Command::new("powershell")
         .args(["-NoProfile", "-Command", &command])
@@ -258,6 +258,6 @@ pub fn elevated_cli(program: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn ps_literal(value: &impl std::fmt::Display) -> String {
-    value.to_string().replace('\'', "''")
+fn ps_literal(value: &str) -> String {
+    value.replace('\'', "''")
 }
